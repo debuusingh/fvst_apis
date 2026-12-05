@@ -30,9 +30,13 @@ class Settings:
 
     jwt_secret: str = field(default_factory=lambda: os.getenv("JWT_SECRET_KEY", ""))
     google_client_id: str | None = field(default_factory=lambda: os.getenv("GOOGLE_CLIENT_ID"))
+    facebook_app_id: str | None = field(default_factory=lambda: os.getenv("FACEBOOK_APP_ID"))
+    facebook_app_secret: str | None = field(default_factory=lambda: os.getenv("FACEBOOK_APP_SECRET"))
 
     # Comma-separated list of sites allowed to call the API from a browser.
-    cors_origins: list[str] = field(default_factory=lambda: _list(os.getenv("CORS_ORIGINS", "*")))
+    # An empty value (e.g. a blank field on Render) means "allow all" rather than
+    # silently blocking the website.
+    cors_origins: list[str] = field(default_factory=lambda: _list(os.getenv("CORS_ORIGINS")) or ["*"])
 
     # Public base URL of this API, used to turn stored media paths into
     # absolute image URLs. Leave empty to use the URL of each request.

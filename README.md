@@ -90,6 +90,31 @@ GitHub Actions runs them on every push and pull request against MySQL 8.4.
 The free plan sleeps after 15 idle minutes, so the first visit after a quiet spell takes
 around 30-60 seconds. The website shows a loading state meanwhile.
 
+## Users and sign-in
+
+What is stored when someone signs in:
+
+| Table | What | When |
+| --- | --- | --- |
+| `users` | name, email, phone, avatar URL | first sign-in by any method |
+| `auth_identities` | one row per login method (email / google / facebook / phone) and its provider id; for email, a bcrypt password hash | each login method a user adds |
+| `refresh_tokens` | SHA-256 hash of each refresh token, expiry, revoked time | every login and refresh |
+| `otp_verifications` | hashed OTP code, attempts | phone login |
+| `product_clicks` | product id + user id (null for guests) | every affiliate redirect |
+
+Passwords and tokens are never stored in plain text. Sign-in methods:
+
+- **Email**: `POST /auth/signup`, `POST /auth/login`.
+- **Google**: the website gets an ID token from Google Identity Services and sends it to
+  `POST /auth/google`. The API checks the token's signature and that it was issued for
+  `GOOGLE_CLIENT_ID`. Needs `GOOGLE_CLIENT_ID` set, otherwise it returns 500.
+- **Facebook**: needs `FACEBOOK_APP_ID` and `FACEBOOK_APP_SECRET`; the API checks the token
+  was issued for this app before trusting it.
+- **Phone OTP**: works in development (code is printed to the log); disabled in production
+  until an SMS provider is added.
+
+The try-on website does not have a sign-in screen yet, so today nobody can sign in from it.
+
 ## Security notes
 
 - Never commit `.env`. It is in `.gitignore`; use `.env.example` as the template.

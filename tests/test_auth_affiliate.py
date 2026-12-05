@@ -67,3 +67,99 @@ def test_affiliate_redirect_logs_click(client, db_cursor):
     assert db_cursor.fetchone()["n"] == 1
 
     assert client.get("/affiliate/redirect/FV-M1", follow_redirects=False).status_code == 404
+
+
+def _fake_google(monkeypatch, claims):
+    from app.services import google_auth
+
+    monkeypatch.setattr(google_auth, "GOOGLE_CLIENT_ID", "test-client-id.apps.googleusercontent.com")
+    calls = []
+
+    def verify(token, request, audience):
+        calls.append(audience)
+        if token != "good-token":
+            raise ValueError("bad token")
+        return claims
+
+    monkeypatch.setattr(google_auth.id_token, "verify_oauth2_token", verify)
+    return calls
+
+
+def test_google_login_creates_user_and_checks_audience(client, monkeypatch):
+    calls = _fake_google(monkeypatch, {
+        "sub": "google-sub-1", "email": "neha@example.com", "email_verified": True,
+        "name": "Neha", "picture": "https://example.com/neha.png",
+    })
+    r = client.post("/auth/google", json={"id_token": "good-token"})
+    assert r.status_code == 200
+    assert calls == ["test-client-id.apps.googleusercontent.com"]
+    me = client.get("/users/me", headers={"Authorization": f"Bearer {r.json()['access_token']}"}).json()
+    assert me["email"] == "neha@example.com" and me["name"] == "Neha"
+    assert me["avatar_url"] == "https://example.com/neha.png"
+
+    # Same Google account again -> same user, no duplicate.
+    again = client.post("/auth/google", json={"id_token": "good-token"}).json()
+    me2 = client.get("/users/me", headers={"Authorization": f"Bearer {again['access_token']}"}).json()
+    assert me2["id"] == me["id"]
+
+
+def test_google_login_links_verified_email_to_existing_account(client, monkeypatch):
+    signup = _signup(client, "link@example.com").json()
+    _fake_google(monkeypatch, {"sub": "google-sub-2", "email": "link@example.com", "email_verified": True})
+    r = client.post("/auth/google", json={"id_token": "good-token"}).json()
+    ids = [
+        client.get("/users/me", headers={"Authorization": f"Bearer {t}"}).json()["id"]
+        for t in (signup["access_token"], r["access_token"])
+    ]
+    assert ids[0] == ids[1]
+
+
+def test_google_unverified_email_does_not_link(client, monkeypatch):
+    signup = _signup(client, "unverified@example.com").json()
+    _fake_google(monkeypatch, {"sub": "google-sub-3", "email": "unverified@example.com", "email_verified": False})
+    r = client.post("/auth/google", json={"id_token": "good-token"}).json()
+    a = client.get("/users/me", headers={"Authorization": f"Bearer {signup['access_token']}"}).json()["id"]
+    b = client.get("/users/me", headers={"Authorization": f"Bearer {r['access_token']}"}).json()["id"]
+    assert a != b
+
+
+def test_google_rejects_bad_token_and_missing_config(client, monkeypatch):
+    _fake_google(monkeypatch, {})
+    assert client.post("/auth/google", json={"id_token": "forged"}).status_code == 401
+    from app.services import google_auth
+
+    monkeypatch.setattr(google_auth, "GOOGLE_CLIENT_ID", None)
+    assert client.post("/auth/google", json={"id_token": "good-token"}).status_code == 500
+
+
+class _Resp:
+    def __init__(self, status, body):
+        self.status_code, self._body = status, body
+
+    def json(self):
+        return self._body
+
+
+def _fake_facebook(monkeypatch, token_app_id):
+    from app.config import settings
+    from app.services import facebook_auth
+
+    object.__setattr__(settings, "facebook_app_id", "111")
+    object.__setattr__(settings, "facebook_app_secret", "shh")
+
+    def get(url, params, timeout):
+        if url.endswith("/debug_token"):
+            return _Resp(200, {"data": {"is_valid": True, "app_id": token_app_id, "user_id": "fb-9"}})
+        return _Resp(200, {"id": "fb-9", "name": "Fb User", "email": "fb@example.com"})
+
+    monkeypatch.setattr(facebook_auth.requests, "get", get)
+
+
+def test_facebook_login_requires_token_for_our_app(client, monkeypatch):
+    _fake_facebook(monkeypatch, token_app_id="999")  # token issued to some other app
+    assert client.post("/auth/facebook", json={"access_token": "t"}).status_code == 401
+    _fake_facebook(monkeypatch, token_app_id="111")
+    r = client.post("/auth/facebook", json={"access_token": "t"})
+    assert r.status_code == 200
+    me = client.get("/users/me", headers={"Authorization": f"Bearer {r.json()['access_token']}"}).json()
+    assert me["email"] == "fb@example.com"
